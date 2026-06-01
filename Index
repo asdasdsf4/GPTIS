@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Excel Part Search & Row Generator</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .gradient-bg { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+        .glass-card { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.2); }
+        .search-input:focus { box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.3); }
+        .result-card { transition: all 0.3s ease; }
+        .result-card:hover { transform: translateY(-2px); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1); }
+        .match-score { background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%); }
+        .copy-btn:active { transform: scale(0.95); }
+        .tab-active { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
+        .fade-in { animation: fadeIn 0.3s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .upload-zone { border: 2px dashed #cbd5e1; transition: all 0.3s ease; }
+        .upload-zone:hover, .upload-zone.dragover { border-color: #667eea; background: rgba(102, 126, 234, 0.05); }
+        .toast { animation: slideIn 0.3s ease, fadeOut 0.3s ease 2.7s; }
+        @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        @keyframes fadeOut { from { opacity: 1; } to { opacity: 0; } }
+        .modal-overlay { background: rgba(0, 0, 0, 0.5); backdrop-filter: blur(4px); }
+        .station-header { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+        .part-item { border-left: 3px solid #667eea; }
+        .accordion-content { max-height: 0; overflow: hidden; transition: max-height 0.3s ease; }
+        .accordion-content.open { max-height: 2000px; }
+        
+        /* Table & Inline Edit Styles */
+        .gen-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+        .gen-table th { background: #f8fafc; padding: 10px 8px; text-align: left; font-weight: 600; color: #475569; border-bottom: 2px solid #e2e8f0; white-space: nowrap; }
+        .gen-table td { padding: 8px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+        .gen-table tr:hover { background: #f1f5f9; }
+        .cell-edit { width: 100%; padding: 4px 6px; border: 1px solid #94a3b8; border-radius: 4px; font-size: 0.8rem; outline: none; }
+        .cell-edit:focus { border-color: #667eea; box-shadow: 0 0 0 2px rgba(102, 126, 234, 0.2); }
+        .scroll-table { overflow-x: auto; max-width: 100%; }
+    </style>
+</head>
+<body class="min-h-screen gradient-bg">
+    <!-- Toast Container -->
+    <div id="toast-container" class="fixed top-4 right-4 z-50 space-y-2"></div>
+
+    <!-- Row Generator Modal -->
+    <div id="row-generator-modal" class="fixed inset-0 modal-overlay z-40 hidden flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-hidden fade-in flex flex-col">
+            <div class="station-header p-4 text-white flex justify-between items-center">
+                <div>
+                    <h3 class="text-xl font-bold"><i class="fas fa-plus-circle mr-2"></i>Generate New Row(s)</h3>
+                    <p class="text-white/80 text-sm mt-1">Map searched part to reference template</p>
+                </div>
+                <button onclick="closeGeneratorModal()" class="text-white/80 hover:text-white"><i class="fas fa-times text-xl"></i></button>
+            </div>
+            <div class="p-5 overflow-y-auto flex-1">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                    <div class="md:col-span-2 relative">
+                        <label class="block text-sm font-medium text-gray-700 mb-1">Base Reference Row</label>
+                        <input type="text" id="ref-row-search" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-purple-500" placeholder="Type to search reference rows..." oninput="filterRefDropdown(this.value)" onfocus="showRefDropdown()" autocomplete="off">
+                        <div id="ref-row-dropdown" class="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-xl max-h-52 overflow-y-auto hidden">
+                            <div id="ref-row-list" class="divide-y divide-gray-100"></div>
+                        </div>
+                        <input type="hidden" id="ref-row-select" value="">
+                        <p class="text-xs text-gray-500 mt-1">All fields will be copied from this row except the ones below. <span id="ref-selected-label" class="font-medium text-purple-600"></span></p>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">CAR (B)</label>
+                        <input type="text" id="gen-car" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500" value="AYEV">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">PART NO (G)</label>
+                        <input type="text" id="gen-partno" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500">
+                    </div>
+                    <div class="md:col-span-2">
+                        <label class="block text-sm font-medium text-gray-700 mb-1">PART NAME (H)</label>
+                        <input type="text" id="gen-partname" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">POSITION (S) <span class="text-xs text-gray-400">(comma-sep for variants)</span></label>
+                        <input type="text" id="gen-position" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500" placeholder="e.g. P497, P498">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-1">RPCS (T) <span class="text-xs text-gray-400">(comma-sep for variants)</span></label>
+                        <input type="text" id="gen-rpcs" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500" placeholder="e.g. W800, W900">
+                    </div>
+                </div>
+                <div class="bg-blue-50 p-3 rounded-lg text-sm text-blue-700">
+                    <i class="fas fa-info-circle mr-1"></i> Tip: Enter multiple POSITION/RPCS values separated by commas to auto-generate variant rows.
+                </div>
+            </div>
+            <div class="border-t p-4 flex gap-2 justify-end bg-gray-50">
+                <button onclick="closeGeneratorModal()" class="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-all">Cancel</button>
+                <button onclick="generateRows()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-all font-medium">
+                    <i class="fas fa-plus mr-1"></i>Generate & Add
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div class="container mx-auto px-4 py-8 max-w-7xl">
+        <!-- Header -->
+        <div class="text-center mb-8">
+            <h1 class="text-4xl font-bold text-white mb-2">
+                <i class="fas fa-search-plus mr-3"></i>Part Search & Row Generator
+            </h1>
+            <p class="text-white/80">Upload Reference Excel, Search New Parts, Generate Updated Rows</p>
+        </div>
+        
+        <!-- Main Card -->
+        <div class="glass-card rounded-2xl shadow-2xl overflow-hidden">
+            <!-- Tabs -->
+            <div class="flex border-b border-gray-200">
+                <button onclick="switchTab('search')" id="tab-search" class="flex-1 py-4 px-6 font-semibold text-center transition-all tab-active">
+                    <i class="fas fa-search mr-2"></i>Search
+                </button>
+                <button onclick="switchTab('generated')" id="tab-generated" class="flex-1 py-4 px-6 font-semibold text-center transition-all text-gray-600 hover:bg-gray-50 relative">
+                    <i class="fas fa-table mr-2"></i>Generated Rows
+                    <span id="generated-count" class="absolute top-2 right-4 bg-red-500 text-white text-xs rounded-full w-5 h-5 flex items-center justify-center hidden">0</span>
+                </button>
+            </div>
+            
+            <!-- Search Tab Content -->
+            <div id="content-search" class="p-6">
+                <!-- Upload Section -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                    <!-- Parts Excel Upload -->
+                    <div id="upload-zone" class="upload-zone rounded-xl p-6 text-center cursor-pointer" onclick="document.getElementById('file-input').click()">
+                        <input type="file" id="file-input" accept=".xlsx,.xls" class="hidden" onchange="handleFileUpload(event, 'parts')">
+                        <div id="upload-content">
+                            <i class="fas fa-file-excel text-4xl text-purple-400 mb-3"></i>
+                            <p class="text-sm font-medium text-gray-600">New Parts Excel</p>
+                            <p class="text-xs text-gray-400 mt-1">Click or drag to upload</p>
+                        </div>
+                        <div id="file-loaded" class="hidden">
+                            <i class="fas fa-check-circle text-4xl text-green-500 mb-3"></i>
+                            <p class="text-sm font-medium text-green-600" id="file-name">File loaded</p>
+                            <p class="text-xs text-gray-500"><span id="row-count">0</span> records</p>
+                        </div>
+                    </div>
+                    
+                    <!-- Reference Excel Upload -->
+                    <div id="ref-upload-zone" class="upload-zone rounded-xl p-6 text-center cursor-pointer" onclick="document.getElementById('ref-file-input').click()">
+                        <input type="file" id="ref-file-input" accept=".xlsx,.xls" class="hidden" onchange="handleFileUpload(event, 'reference')">
+                        <div id="ref-upload-content">
+                            <i class="fas fa-clipboard-list text-4xl text-amber-400 mb-3"></i>
+                            <p class="text-sm font-medium text-gray-600">Reference Excel (Old Model)</p>
+                            <p class="text-xs text-gray-400 mt-1">Click or drag to upload</p>
+                        </div>
+                        <div id="ref-file-loaded" class="hidden">
+                            <i class="fas fa-check-circle text-4xl text-green-500 mb-3"></i>
+                            <p class="text-sm font-medium text-green-600" id="ref-file-name">File loaded</p>
+                            <p class="text-xs text-gray-500"><span id="ref-row-count">0</span> template rows</p>
+                        </div>
+                    </div>
+
+                    <!-- New Model Excel Upload (Partial) -->
+                    <div id="newmodel-upload-zone" class="upload-zone rounded-xl p-6 text-center cursor-pointer" onclick="document.getElementById('newmodel-file-input').click()">
+                        <input type="file" id="newmodel-file-input" accept=".xlsx,.xls" class="hidden" onchange="handleFileUpload(event, 'newmodel')">
+                        <div id="newmodel-upload-content">
+                            <i class="fas fa-file-circle-check text-4xl text-blue-400 mb-3"></i>
+                            <p class="text-sm font-medium text-gray-600">New Model Excel (Partial)</p>
+                            <p class="text-xs text-gray-400 mt-1">Click or drag to upload</p>
+                        </div>
+                        <div id="newmodel-file-loaded" class="hidden">
+                            <i class="fas fa-check-circle text-4xl text-green-500 mb-3"></i>
+                            <p class="text-sm font-medium text-green-600" id="newmodel-file-name">File loaded</p>
+                            <p class="text-xs text-gray-500"><span id="newmodel-row-count">0</span> existing rows</p>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Search Section -->
+                <div id="search-section" class="hidden">
+                    <div class="relative mb-6">
+                        <i class="fas fa-search absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"></i>
+                        <input type="text" id="search-input" 
+                            class="search-input w-full pl-12 pr-4 py-4 text-lg border-2 border-gray-200 rounded-xl focus:border-purple-500 focus:outline-none transition-all"
+                            placeholder="Search by Part Name (P/NAME)..."
+                            oninput="performSearch(this.value)">
+                        <button onclick="clearSearch()" class="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                            <i class="fas fa-times"></i>
+                        </button>
+                    </div>
+                    
+                    <!-- Results Section -->
+                    <div id="results-section">
+                        <div class="flex items-center justify-between mb-4">
+                            <h3 class="font-semibold text-gray-700">
+                                <i class="fas fa-list mr-2"></i>Search Results
+                            </h3>
+                            <span id="results-count" class="text-sm text-gray-500">Type to search...</span>
+                        </div>
+                        <div id="results-container" class="space-y-3 max-h-[500px] overflow-y-auto pr-2">
+                            <div class="text-center py-12 text-gray-400">
+                                <i class="fas fa-search text-4xl mb-3"></i>
+                                <p>Start typing to search for parts</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Generated Rows Tab Content -->
+            <div id="content-generated" class="p-6 hidden">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="font-semibold text-gray-700 text-lg">
+                        <i class="fas fa-table mr-2 text-purple-600"></i>Generated Rows
+                    </h3>
+                    <div class="flex gap-2">
+                        <button onclick="copyAllGenerated()" class="px-4 py-2 bg-purple-100 text-purple-700 rounded-lg hover:bg-purple-200 transition-all text-sm font-medium">
+                            <i class="fas fa-copy mr-1"></i>Copy All (Excel Format)
+                        </button>
+                        <button onclick="clearAllGenerated()" class="px-4 py-2 bg-red-100 text-red-700 rounded-lg hover:bg-red-200 transition-all text-sm font-medium">
+                            <i class="fas fa-trash mr-1"></i>Clear All
+                        </button>
+                    </div>
+                </div>
+                <div class="scroll-table border border-gray-200 rounded-xl overflow-hidden">
+                    <div id="generated-container" class="bg-white">
+                        <div class="text-center py-12 text-gray-400">
+                            <i class="fas fa-table text-4xl mb-3"></i>
+                            <p>No generated rows yet</p>
+                            <p class="text-sm mt-1">Search parts and add them to generate rows</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Footer -->
+        <div class="text-center mt-6 text-white/60 text-sm">
+            <p>Data is stored locally in your browser • Click any cell in the table to edit inline</p>
+        </div>
+    </div>
+
+<script>
+    // Exact 20-column order matching your Excel A-T
+    const TARGET_COLS = [
+        'TMR ID', 'CAR', 'TYPE', 'SEQ', 'SIDE', 'ALC', 'PART NO', 'PART NAME', 'QTY', 
+        'TORQUE (kgf.m)', 'PATH', 'VIDEO NAME', 'IMAGE NAME', 'INT COL', 'GPTIS', 
+        'EVENT MESSAGE', 'AUTO', 'AUTO 2D', 'POSITION', 'RPCS'
+    ];
+
+    // Global state
+    let excelData = [];
+    let referenceData = [];
+    let generatedRows = JSON.parse(localStorage.getItem('generatedRows') || '[]');
+    let newModelData = [];
+    let currentSearchResults = [];
+    let pendingPartForGen = null;
+
+    // Initialize
+    document.addEventListener('DOMContentLoaded', () => {
+        updateGeneratedCount();
+        renderGeneratedTable();
+        setupDragDrop();
+        
+        // Close reference dropdown when clicking outside
+        document.addEventListener('click', (e) => {
+            const dropdown = document.getElementById('ref-row-dropdown');
+            const searchInput = document.getElementById('ref-row-search');
+            if (dropdown && searchInput && !dropdown.contains(e.target) && e.target !== searchInput) {
+                hideRefDropdown();
+            }
+        });
+    });
+
+    // Drag & Drop
+    function setupDragDrop() {
+        const zones = [
+            { el: document.getElementById('upload-zone'), type: 'parts' },
+            { el: document.getElementById('ref-upload-zone'), type: 'reference' },
+            { el: document.getElementById('newmodel-upload-zone'), type: 'newmodel' }
+        ];
+        zones.forEach(({ el, type }) => {
+            el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dragover'); });
+            el.addEventListener('dragleave', () => el.classList.remove('dragover'));
+            el.addEventListener('drop', e => {
+                e.preventDefault(); el.classList.remove('dragover');
+                if (e.dataTransfer.files[0]) processFile(e.dataTransfer.files[0], type);
+            });
+        });
+    }
+
+    function handleFileUpload(event, type) {
+        const file = event.target.files[0];
+        if (file) processFile(file, type);
+    }
+
+    function processFile(file, type) {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            try {
+                const data = new Uint8Array(e.target.result);
+                const workbook = XLSX.read(data, { type: 'array' });
+                const sheet = workbook.Sheets[workbook.SheetNames[0]];
+                const raw = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+
+                if (type === 'parts') {
+                    const headers = raw[0];
+                    excelData = raw.slice(1).map((row, i) => {
+                        const obj = { _idx: i };
+                        headers.forEach((h, c) => obj[h] = row[c]);
+                        obj['N'] = row[13] !== undefined ? row[13] : obj['N'];
+                        return obj;
+                    });
+                    document.getElementById('upload-content').classList.add('hidden');
+                    document.getElementById('file-loaded').classList.remove('hidden');
+                    document.getElementById('file-name').textContent = file.name;
+                    document.getElementById('row-count').textContent = excelData.length;
+                    document.getElementById('search-section').classList.remove('hidden');
+                    showToast(`Loaded ${excelData.length} new parts`, 'success');
+                } 
+                else if (type === 'reference') {
+                    // Auto-detect header row containing "TMR ID"
+                    let headerIdx = raw.findIndex(r => r.some(c => String(c).trim() === 'TMR ID'));
+                    if (headerIdx === -1) headerIdx = 2; // Fallback to row 3 (index 2)
+                    
+                    const headers = raw[headerIdx].map(h => String(h).trim());
+                    referenceData = raw.slice(headerIdx + 1).map((row, i) => {
+                        const obj = { _refIdx: i };
+                        headers.forEach((h, c) => obj[h] = row[c] !== undefined ? String(row[c]) : '');
+                        return obj;
+                    }).filter(r => r['PART NO'] || r['PART NAME']); // Skip empty rows
+
+                    document.getElementById('ref-upload-content').classList.add('hidden');
+                    document.getElementById('ref-file-loaded').classList.remove('hidden');
+                    document.getElementById('ref-file-name').textContent = file.name;
+                    document.getElementById('ref-row-count').textContent = referenceData.length;
+                    populateRefDropdown();
+                    showToast(`Loaded ${referenceData.length} reference rows`, 'success');
+                } 
+                else if (type === 'newmodel') {
+                    let headerIdx = raw.findIndex(r => r.some(c => String(c).trim() === 'TMR ID'));
+                    if (headerIdx === -1) headerIdx = 2;
+                    
+                    const headers = raw[headerIdx].map(h => String(h).trim());
+                    newModelData = raw.slice(headerIdx + 1).map((row, i) => {
+                        const obj = {};
+                        headers.forEach((h, c) => obj[h] = row[c] !== undefined ? String(row[c]) : '');
+                        return obj;
+                    }).filter(r => r['PART NO'] || r['PART NAME']);
+
+                    document.getElementById('newmodel-upload-content').classList.add('hidden');
+                    document.getElementById('newmodel-file-loaded').classList.remove('hidden');
+                    document.getElementById('newmodel-file-name').textContent = file.name;
+                    document.getElementById('newmodel-row-count').textContent = newModelData.length;
+                    showToast(`Loaded ${newModelData.length} existing new model rows`, 'success');
+                }
+            } catch (err) {
+                showToast('Error reading file', 'error');
+                console.error(err);
+            }
+        };
+        reader.readAsArrayBuffer(file);
+    }
+
+    function populateRefDropdown() {
+        renderRefDropdownOptions('', '');
+    }
+
+    function renderRefDropdownOptions(filterText = '', sortQuery = '') {
+        const listEl = document.getElementById('ref-row-list');
+        if (!listEl) return;
+        
+        let options = referenceData.map((row, i) => ({
+            index: i,
+            label: `${row['PART NO'] || '?'} | ${row['PART NAME'] || '?'} | ${row['SIDE'] || '?'} | SEQ:${row['SEQ'] || '?'}`,
+            partName: row['PART NAME'] || '',
+            partNo: row['PART NO'] || ''
+        }));
+
+        if (filterText) {
+            const f = filterText.toLowerCase();
+            options = options.filter(o => o.label.toLowerCase().includes(f));
+        }
+
+        if (sortQuery) {
+            options.sort((a, b) => {
+                const scoreA = fuzzyMatch(a.partName + ' ' + a.partNo, sortQuery);
+                const scoreB = fuzzyMatch(b.partName + ' ' + b.partNo, sortQuery);
+                return scoreB - scoreA;
+            });
+        }
+
+        if (options.length === 0) {
+            listEl.innerHTML = '<div class="p-3 text-sm text-gray-400 text-center">No matching rows found</div>';
+            return;
+        }
+
+        listEl.innerHTML = options.map(o => 
+            `<div class="p-3 hover:bg-purple-50 cursor-pointer text-sm transition-colors" onclick="selectRefRow(${o.index})">
+                ${escapeHtml(o.label)}
+            </div>`
+        ).join('');
+    }
+
+    function filterRefDropdown(query) {
+        const currentPart = document.getElementById('gen-partname').value || '';
+        renderRefDropdownOptions(query, currentPart);
+        showRefDropdown();
+    }
+
+    function showRefDropdown() {
+        document.getElementById('ref-row-dropdown').classList.remove('hidden');
+    }
+
+    function hideRefDropdown() {
+        document.getElementById('ref-row-dropdown').classList.add('hidden');
+    }
+
+    function selectRefRow(index) {
+        const row = referenceData[index];
+        const label = `${row['PART NO'] || '?'} | ${row['PART NAME'] || '?'} | ${row['SIDE'] || '?'} | SEQ:${row['SEQ'] || '?'}`;
+        document.getElementById('ref-row-select').value = index;
+        document.getElementById('ref-row-search').value = label;
+        document.getElementById('ref-selected-label').textContent = `Selected: ${row['PART NO'] || '?'}`;
+        hideRefDropdown();
+    }
+
+    // Fuzzy Search
+    function fuzzyMatch(str, pattern) {
+        if (!str || !pattern) return 0;
+        str = str.toString().toLowerCase(); pattern = pattern.toLowerCase();
+        if (str.includes(pattern)) return 80 + (pattern.length / str.length) * 20;
+        const pWords = pattern.split(/\s+/), sWords = str.split(/\s+/);
+        let matches = 0;
+        for (const pw of pWords) if (sWords.some(sw => sw.includes(pw) || pw.includes(sw))) matches++;
+        return matches > 0 ? 50 + (matches / pWords.length) * 30 : 0;
+    }
+
+    function performSearch(query) {
+        const container = document.getElementById('results-container');
+        const countEl = document.getElementById('results-count');
+        if (!query.trim()) {
+            container.innerHTML = `<div class="text-center py-12 text-gray-400"><i class="fas fa-search text-4xl mb-3"></i><p>Start typing to search for parts</p></div>`;
+            countEl.textContent = 'Type to search...'; return;
+        }
+        const results = excelData.map(item => ({ ...item, score: fuzzyMatch(item['P/NAME'], query) }))
+            .filter(item => item.score > 15).sort((a, b) => b.score - a.score).slice(0, 50);
+        
+        currentSearchResults = results;
+        countEl.textContent = `${results.length} result${results.length !== 1 ? 's' : ''}`;
+        container.innerHTML = results.length ? results.map((item, i) => createResultCard(item, i)).join('') :
+            `<div class="text-center py-12 text-gray-400"><i class="fas fa-search-minus text-4xl mb-3"></i><p>No matching parts found</p></div>`;
+    }
+
+    function createResultCard(item, idx) {
+        const pName = item['P/NAME'] || '-';
+        const pNo = formatPartNo(item['P/NO'] || '-');
+        const tVal = (item['T'] || '').toString().trim();
+        const clmVal = (item['CLM'] || '').toString().trim();
+        const pos = (tVal + clmVal).replace(/[\s\-]+/g, '') || '-';
+        const rpcs = item['CODE'] || '-';
+        const partTypeCode = (item['N'] || '').toString().trim();
+        const partTypeDesc = getPartTypeDescription(partTypeCode);
+        const safeIdx = encodeURIComponent(idx);
+
+        return `
+        <div class="result-card bg-white border border-gray-100 rounded-xl p-4 shadow-sm fade-in">
+            <div class="flex items-start justify-between gap-4">
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2 mb-2">
+                        <span class="match-score text-white text-xs px-2 py-1 rounded-full font-medium">${Math.round(item.score)}% match</span>
+                        <span class="text-xs text-gray-400 font-mono">P/NO: ${escapeHtml(pNo)}</span>
+                    </div>
+                    <h4 class="font-semibold text-gray-800 text-lg mb-3 truncate" title="${escapeHtml(pName)}">${escapeHtml(pName)}</h4>
+                    ${partTypeDesc ? `<div class="mb-3 bg-gray-100 rounded-lg p-2"><p class="text-xs text-gray-600 font-medium">Type: <span class="text-gray-800 font-semibold">${escapeHtml(partTypeCode)} - ${escapeHtml(partTypeDesc)}</span></p></div>` : ''}
+                    <div class="grid grid-cols-3 gap-3">
+                        <div class="bg-purple-50 rounded-lg p-3"><p class="text-xs text-purple-600 font-medium mb-1">POSITION</p><p class="text-sm font-semibold text-purple-800">${escapeHtml(pos)}</p></div>
+                        <div class="bg-blue-50 rounded-lg p-3"><p class="text-xs text-blue-600 font-medium mb-1">RPCS</p><p class="text-sm font-semibold text-blue-800">${escapeHtml(rpcs)}</p></div>
+                        <div class="bg-green-50 rounded-lg p-3"><p class="text-xs text-green-600 font-medium mb-1">P/NO</p><p class="text-sm font-semibold text-green-800">${escapeHtml(pNo)}</p></div>
+                    </div>
+                </div>
+                <button onclick="openGeneratorModal(${idx})" class="p-3 bg-amber-50 hover:bg-amber-100 rounded-lg transition-all" title="Generate Row(s)">
+                    <i class="fas fa-plus-circle text-amber-600 text-xl"></i>
+                </button>
+            </div>
+        </div>`;
+    }
+
+    // Generator Modal Logic
+    function openGeneratorModal(searchIdx) {
+        if (referenceData.length === 0) { showToast('Please upload Reference Excel first', 'warning'); return; }
+        const part = currentSearchResults[searchIdx];
+        pendingPartForGen = part;
+        
+        const tVal = (part['T'] || '').toString().trim();
+        const clmVal = (part['CLM'] || '').toString().trim();
+        const pos = (tVal + clmVal).replace(/[\s\-]+/g, '');
+        
+        document.getElementById('gen-partno').value = formatPartNo(part['P/NO'] || '');
+        document.getElementById('gen-partname').value = part['P/NAME'] || '';
+        document.getElementById('gen-position').value = pos;
+        document.getElementById('gen-rpcs').value = part['CODE'] || '';
+        document.getElementById('gen-car').value = 'AYEV';
+        
+        // Reset reference selection UI
+        document.getElementById('ref-row-select').value = '';
+        document.getElementById('ref-row-search').value = '';
+        document.getElementById('ref-selected-label').textContent = '';
+        
+        // Pre-render dropdown sorted by current part name for instant closest matches
+        renderRefDropdownOptions('', part['P/NAME'] || '');
+        
+        document.getElementById('row-generator-modal').classList.remove('hidden');
+    }
+
+    function closeGeneratorModal() {
+        document.getElementById('row-generator-modal').classList.add('hidden');
+        pendingPartForGen = null;
+    }
+
+    function generateRows() {
+        const refIdx = document.getElementById('ref-row-select').value;
+        if (refIdx === '') { showToast('Please select a base reference row', 'warning'); return; }
+        
+        const baseRow = { ...referenceData[refIdx] };
+        const car = document.getElementById('gen-car').value.trim();
+        const pNo = document.getElementById('gen-partno').value.trim();
+        const pName = document.getElementById('gen-partname').value.trim();
+        const posRaw = document.getElementById('gen-position').value.trim();
+        const rpcsRaw = document.getElementById('gen-rpcs').value.trim();
+
+        const positions = posRaw ? posRaw.split(',').map(s => s.trim()) : [''];
+        const rpcsList = rpcsRaw ? rpcsRaw.split(',').map(s => s.trim()) : [''];
+        const maxVariants = Math.max(positions.length, rpcsList.length);
+
+        let addedCount = 0;
+        let skippedDuplicates = [];
+
+        for (let i = 0; i < maxVariants; i++) {
+            const posVal = positions[i % positions.length] || baseRow['POSITION'];
+            const rpcsVal = rpcsList[i % rpcsList.length] || baseRow['RPCS'];
+            
+            // Check duplicates in BOTH New Model Excel & Generated Rows
+            const isDuplicate = [...newModelData, ...generatedRows].some(r => 
+                (r['PART NO'] || '').trim() === pNo && 
+                (r['POSITION'] || '').trim() === posVal && 
+                (r['RPCS'] || '').trim() === rpcsVal
+            );
+
+            if (isDuplicate) {
+                skippedDuplicates.push(`${pNo} | ${posVal} | ${rpcsVal}`);
+                continue;
+            }
+
+            const newRow = { ...baseRow };
+            newRow['CAR'] = car;
+            newRow['PART NO'] = pNo;
+            newRow['PART NAME'] = pName;
+            newRow['POSITION'] = posVal;
+            newRow['RPCS'] = rpcsVal;
+            newRow._id = Date.now() + Math.random().toString(36).substr(2, 5);
+            generatedRows.push(newRow);
+            addedCount++;
+        }
+
+        if (skippedDuplicates.length > 0) {
+            showToast(`Skipped ${skippedDuplicates.length} duplicate(s): ${skippedDuplicates.join(', ')}`, 'warning');
+        }
+
+        if (addedCount === 0) {
+            showToast('No new rows added. All variants already exist.', 'warning');
+            return;
+        }
+
+        localStorage.setItem('generatedRows', JSON.stringify(generatedRows));
+        updateGeneratedCount();
+        renderGeneratedTable();
+        closeGeneratorModal();
+        showToast(`Added ${addedCount} new row(s) successfully`, 'success');
+    }
+
+    // Generated Table & Inline Edit
+    function renderGeneratedTable() {
+        const container = document.getElementById('generated-container');
+        if (generatedRows.length === 0) {
+            container.innerHTML = `<div class="text-center py-12 text-gray-400"><i class="fas fa-table text-4xl mb-3"></i><p>No generated rows yet</p></div>`;
+            return;
+        }
+
+        let html = `<table class="gen-table"><thead><tr>`;
+        TARGET_COLS.forEach(col => html += `<th>${col}</th>`);
+        html += `<th class="w-24 text-center">Actions</th></tr></thead><tbody>`;
+
+        generatedRows.forEach((row, idx) => {
+            html += `<tr>`;
+            TARGET_COLS.forEach(col => {
+                let val = row[col] || '';
+                if (col === 'PART NO') val = formatPartNo(val);
+                html += `<td onclick="editCell(this, ${idx}, '${col}')" class="cursor-pointer hover:bg-purple-50 transition-colors">${escapeHtml(val)}</td>`;
+            });
+            html += `<td class="text-center">
+                <button onclick="duplicateRow(${idx})" class="text-blue-500 hover:text-blue-700 mr-2" title="Duplicate"><i class="fas fa-copy"></i></button>
+                <button onclick="deleteRow(${idx})" class="text-red-500 hover:text-red-700" title="Delete"><i class="fas fa-trash"></i></button>
+            </td></tr>`;
+        });
+        html += `</tbody></table>`;
+        container.innerHTML = html;
+    }
+
+    function editCell(td, rowIdx, col) {
+        if (td.querySelector('input')) return;
+        const currentVal = generatedRows[rowIdx][col] || '';
+        td.innerHTML = `<input type="text" class="cell-edit" value="${escapeHtml(currentVal)}" onblur="saveCell(this, ${rowIdx}, '${col}')" onkeydown="if(event.key==='Enter')this.blur()">`;
+        td.querySelector('input').focus();
+    }
+
+    function saveCell(input, rowIdx, col) {
+        const newVal = input.value.trim();
+        generatedRows[rowIdx][col] = newVal;
+        localStorage.setItem('generatedRows', JSON.stringify(generatedRows));
+        input.parentElement.textContent = escapeHtml(newVal);
+    }
+
+    function duplicateRow(idx) {
+        const copy = { ...generatedRows[idx], _id: Date.now() + Math.random().toString(36).substr(2, 5) };
+        generatedRows.splice(idx + 1, 0, copy);
+        localStorage.setItem('generatedRows', JSON.stringify(generatedRows));
+        updateGeneratedCount();
+        renderGeneratedTable();
+        showToast('Row duplicated', 'success');
+    }
+
+    function deleteRow(idx) {
+        if (confirm('Delete this row?')) {
+            generatedRows.splice(idx, 1);
+            localStorage.setItem('generatedRows', JSON.stringify(generatedRows));
+            updateGeneratedCount();
+            renderGeneratedTable();
+        }
+    }
+
+    function clearAllGenerated() {
+        if (generatedRows.length === 0) return;
+        if (confirm('Clear all generated rows?')) {
+            generatedRows = [];
+            localStorage.setItem('generatedRows', JSON.stringify(generatedRows));
+            updateGeneratedCount();
+            renderGeneratedTable();
+            showToast('All rows cleared', 'success');
+        }
+    }
+
+    function copyAllGenerated() {
+        if (generatedRows.length === 0) { showToast('No rows to copy', 'warning'); return; }
+        const lines = generatedRows.map(row => TARGET_COLS.map(c => (row[c] || '').toString().replace(/\t/g, ' ')).join('\t'));
+        navigator.clipboard.writeText(lines.join('\n')).then(() => showToast('Copied! Paste directly into Excel A1', 'success'));
+    }
+
+    // Utilities
+    function updateGeneratedCount() {
+        const el = document.getElementById('generated-count');
+        if (generatedRows.length > 0) { el.textContent = generatedRows.length; el.classList.remove('hidden'); }
+        else el.classList.add('hidden');
+    }
+
+    function switchTab(tab) {
+        ['search', 'generated'].forEach(t => {
+            document.getElementById(`tab-${t}`).classList.toggle('tab-active', t === tab);
+            document.getElementById(`tab-${t}`).classList.toggle('text-gray-600', t !== tab);
+            document.getElementById(`content-${t}`).classList.toggle('hidden', t !== tab);
+        });
+        if (tab === 'generated') renderGeneratedTable();
+    }
+
+    function clearSearch() { document.getElementById('search-input').value = ''; performSearch(''); }
+    function escapeHtml(t) { const d = document.createElement('div'); d.textContent = t || ''; return d.innerHTML; }
+    function formatPartNo(pNo) {
+        return (pNo || '')
+            .toString()
+            .trim()
+            .replace(/\s+/g, '-')
+            .replace(/-+/g, '-')
+            .replace(/^-|-$/g, '');
+    }
+    function getPartTypeDescription(code) {
+        const mapping = {
+            'M': 'Non coloured assembly part (Assembled in KIA)',
+            'C': 'Coloured assembly part (Assembled in KIA)',
+            'D': 'Mobis Part',
+            'R': 'Drawing',
+            '2': 'Non Coloured Sub Contracting part',
+            'Z': 'Coloured Sub contracting part'
+        };
+        return mapping[code] || code || '';
+    }
+    function showToast(msg, type = 'success') {
+        const c = document.getElementById('toast-container');
+        const t = document.createElement('div');
+        const colors = { success: 'bg-green-500', error: 'bg-red-500', warning: 'bg-yellow-500' };
+        const icons = { success: 'fa-check-circle', error: 'fa-times-circle', warning: 'fa-exclamation-circle' };
+        t.className = `toast ${colors[type]} text-white px-4 py-3 rounded-lg shadow-lg flex items-center gap-2`;
+        t.innerHTML = `<i class="fas ${icons[type]}"></i><span>${msg}</span>`;
+        c.appendChild(t); setTimeout(() => t.remove(), 3000);
+    }
+</script>
+</body>
+</html>
